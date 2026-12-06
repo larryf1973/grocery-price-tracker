@@ -56,7 +56,7 @@ Installable web app (PWA): works on phone and desktop, hosted free on GitHub Pag
 |---|---|---|
 | App | Static PWA, vanilla JS ES modules, no build step | Edit and deploy straight from GitHub; installable on phone |
 | Hosting | GitHub Pages | Free, deploys on every push to `main` |
-| OCR | Claude vision via the Anthropic TypeScript SDK, structured JSON output | Far better than classic OCR on faded thermal paper and abbreviations |
+| OCR | Claude vision via direct `fetch` to the Anthropic Messages API (no SDK), structured JSON output | Far better than classic OCR on faded thermal paper and abbreviations |
 | OCR fallback | Tesseract.js 7 with contrast preprocessing | Free, offline; lower accuracy |
 | Storage | Google Sheets API v4, Google Identity Services token flow, `drive.file` scope | Your data in your Drive; app can only touch the sheet it created |
 | Local cache | localStorage | Fast loading and offline viewing |

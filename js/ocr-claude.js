@@ -1,6 +1,11 @@
-// Receipt extraction with a Claude vision model (Anthropic TypeScript SDK, loaded as an ES module).
-// The API key is the user's own and is stored only in this browser's localStorage.
-import Anthropic from 'https://esm.sh/@anthropic-ai/sdk@1.17.0';
+// Receipt extraction with a Claude vision model, calling the Anthropic Messages API directly with fetch.
+// No SDK or CDN dependency. The API key is the user's own and is stored only in this browser's localStorage.
+
+const API_URL = 'https://api.anthropic.com/v1/messages';
+const API_VERSION = '2026-10-21';
+const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+const TIMEOUT_MS = 120000;
+const MAX_ATTEMPTS = 3; // retries on 429 / 5xx / 529 overloaded, with backoff
 
 export const MODELS = [
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (most accurate, ~5–10¢ per receipt)' },
@@ -73,38 +78,86 @@ export async function prepareImages(file) {
   return slices;
 }
 
+async function postMessages(body, { apiKey, betas }) {
+  const headers = {
+    'content-type': 'application/json',
+    'x-api-key': apiKey,
+    'anthropic-version': API_VERSION,
+    // Required for calls made straight from a browser. The key is visible to anyone using this browser profile.
+    'anthropic-dangerous-direct-browser-access': 'true',
+  };
+  if (betas?.length) headers['anthropic-beta'] = betas.join(',');
+
+  let lastErr;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+    let res;
+    try {
+      res = await fetch(API_URL, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = new Error(err.name === 'AbortError'
+        ? `No response from Anthropic after ${TIMEOUT_MS / 1000} s.`
+        : 'Could not reach api.anthropic.com. Check your connection.');
+      if (attempt < MAX_ATTEMPTS) { await sleep(backoff(attempt)); continue; }
+      throw lastErr;
+    }
+    clearTimeout(timer);
+    if (res.ok) return res.json();
+
+    let detail = '';
+    try { const j = await res.json(); detail = j?.error?.message || ''; } catch { /* non-JSON error body */ }
+    const retryable = res.status === 429 || res.status === 529 || res.status >= 500;
+    if (retryable && attempt < MAX_ATTEMPTS) {
+      const ra = Number(res.headers.get('retry-after'));
+      await sleep(isFinite(ra) && ra > 0 ? ra * 1000 : backoff(attempt));
+      continue;
+    }
+    if (res.status === 401) throw new Error('Anthropic rejected the API key. Check it in Settings.');
+    if (res.status === 403) throw new Error(`Anthropic refused the request (403): ${detail || 'key lacks permission'}`);
+    if (res.status === 404) throw new Error(`Model not found (404): ${detail}. Pick another model in Settings.`);
+    if (res.status === 413) throw new Error('Photo too large for the API. Crop it or take it at lower resolution.');
+    if (res.status === 429) throw new Error('Rate limited by Anthropic. Wait a minute and retry.');
+    if (res.status === 529) throw new Error('Anthropic is overloaded right now. Retry in a few minutes or use Tesseract.');
+    throw new Error(`Anthropic API error ${res.status}: ${detail || res.statusText}`);
+  }
+  throw lastErr;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const backoff = (attempt) => 1000 * 2 ** (attempt - 1) + Math.random() * 500;
+
 export async function extractWithClaude(file, { apiKey, model }) {
   if (!apiKey) throw new Error('Add your Anthropic API key in Settings first.');
-  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
   const images = await prepareImages(file);
   const content = images.map((data) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }));
   content.push({ type: 'text', text: images.length > 1
     ? `These ${images.length} images are consecutive, slightly overlapping slices of one receipt, top to bottom. Do not double-count lines that appear in two slices. Extract the receipt.`
     : 'Extract the receipt.' });
 
-  const params = {
+  const body = {
     model, max_tokens: 16000, system: SYSTEM,
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: RECEIPT_SCHEMA } },
     messages: [{ role: 'user', content }],
   };
-  let response;
-  try {
-    response = SERVER_FALLBACK_MODELS.has(model)
-      ? await client.beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' })
-      : await client.messages.create(params);
-  } catch (err) {
-    if (err instanceof Anthropic.AuthenticationError) throw new Error('Anthropic rejected the API key. Check it in Settings.');
-    if (err instanceof Anthropic.RateLimitError) throw new Error('Rate limited by Anthropic. Wait a minute and retry.');
-    if (err instanceof Anthropic.APIError) throw new Error(`Anthropic API error ${err.status ?? ''}: ${err.message}`);
-    throw err;
-  }
+  // Opus/Sonnet 5.5: if a safety classifier declines, the API re-runs the request on a fallback model in the same call.
+  const useFallback = SERVER_FALLBACK_MODELS.has(model);
+  if (useFallback) body.fallbacks = 'default';
+  const response = await postMessages(body, { apiKey, betas: useFallback ? [FALLBACK_BETA] : [] });
+
+  return parseResponse(response, model);
+}
+
+// Exported for unit tests: turns a Messages API response into the receipt object the rest of the app expects.
+export function parseResponse(response, model) {
   if (response.stop_reason === 'refusal') throw new Error('The model declined this image. Try again or use the Tesseract engine.');
   if (response.stop_reason === 'max_tokens') throw new Error('Receipt too long for one pass. Crop it into two photos.');
-  const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  const r = JSON.parse(text);
-  r.lines = r.lines.map((l) => ({ ...l, line_type: 'item', size_value: l.size_value ?? '', unit_price: l.unit_price ?? '' }));
+  const text = (response.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  let r;
+  try { r = JSON.parse(text); } catch { throw new Error('Could not read the model output as JSON. Retry the scan.'); }
+  r.lines = (r.lines || []).map((l) => ({ ...l, line_type: 'item', size_value: l.size_value ?? '', unit_price: l.unit_price ?? '' }));
   r.subtotal = r.subtotal ?? ''; r.tax = r.tax ?? ''; r.total = r.total ?? '';
-  r.ocr_engine = model;
+  r.ocr_engine = response.model || model;
   r.usage = response.usage;
   return r;
 }
