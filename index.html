@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en-CA">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Grocery Price Tracker</title>
+  <meta name="theme-color" content="#1f6f5c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Grocery Price Tracker</h1>
+    <span id="sync-status" class="pill">Not connected</span>
+  </header>
+  <nav class="tabs" id="tabs">
+    <button data-view="scan" class="active">Scan</button>
+    <button data-view="review">Review</button>
+    <button data-view="history">Prices</button>
+    <button data-view="insights">Insights</button>
+    <button data-view="products">Products</button>
+    <button data-view="settings">Settings</button>
+  </nav>
+  <main id="view"></main>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

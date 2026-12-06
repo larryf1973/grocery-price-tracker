@@ -1,0 +1,12 @@
+{
+  "name": "grocery-price-tracker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Scan Canadian grocery receipts, track prices by product over time, store data in Google Sheets.",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "serve": "npx --yes http-server -p 8080 -c-1 ."
+  },
+  "license": "MIT"
+}
